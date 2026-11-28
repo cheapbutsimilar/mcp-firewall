@@ -180,6 +180,11 @@ export interface ScanResult {
   verdict: Verdict;
   /** Risk score, 0 (clean) to 100 (certainly malicious). */
   score: number;
+  /**
+   * False when the target's actual content was not analysed (no files, wheel-only package,
+   * archive unavailable). Such a result is never SAFE.
+   */
+  contentVerified: boolean;
   summary: {
     filesScanned: number;
     findings: number;

@@ -66,6 +66,8 @@ export function formatText(result: ScanResult, opts: TextOptions = {}): string {
   const counts = (['critical', 'high', 'medium', 'low', 'info'] as Severity[]).filter((k) => s.bySeverity[k] > 0).map((k) => `${s.bySeverity[k]} ${k}`).join(', ');
   lines.push(`Scanned  ${s.filesScanned} file(s) in ${s.durationMs} ms  ·  ${s.findings} finding(s)${counts ? `: ${counts}` : ''}`);
 
+  if (!result.contentVerified) lines.push(paint('Content  NOT VERIFIED: the code that would be installed was not analysed', 'yellow', 'bold'));
+
   const skipped = result.engines.filter((e) => e.status === 'skipped');
   if (verbose) {
     lines.push('', paint('Engines', 'bold'));

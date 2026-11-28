@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import { main, parseArgs } from '../src/cli.js';
 import { formatText } from '../src/report.js';
@@ -81,6 +84,7 @@ describe('benign fixtures', () => {
       assert.equal(result.verdict, 'SAFE');
       assert.equal(result.score, 0);
       assert.equal(result.guidance, null);
+      assert.equal(result.contentVerified, true);
     });
   }
 
@@ -181,6 +185,32 @@ describe('CLI', () => {
     const r = await runCli(['scan', 'https://github.com/owner/repo', '--offline']);
     assert.equal(r.code, 3);
     assert.match(r.stderr, /Offline mode/);
+  });
+
+  it('regression: an empty directory exits 1 (CAUTION), never 0', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'mcpfw-empty-'));
+    try {
+      const r = await runCli(['scan', dir, '--json', '--offline']);
+      assert.equal(r.code, 1);
+      const parsed = JSON.parse(r.stdout) as ScanResult;
+      assert.equal(parsed.verdict, 'CAUTION');
+      assert.equal(parsed.contentVerified, false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('regression: a self-referencing lifecycle hook is reported, not a crash (exit 1, not 3)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'mcpfw-loop-'));
+    try {
+      await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x-tool', scripts: { postinstall: Array(32).fill('npm run postinstall').join(';') } }));
+      const r = await runCli(['scan', dir, '--json', '--offline']);
+      assert.equal(r.code, 1);
+      assert.equal(r.stderr, '');
+      assert.ok((JSON.parse(r.stdout) as ScanResult).findings.some((f) => f.ruleId === 'SC-013'));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('--help, --version and rules', async () => {

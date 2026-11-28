@@ -88,7 +88,7 @@ npx mcp-firewall scan npm:some-mcp-server && npm install some-mcp-server
 | Code | Meaning | What an agent should do |
 | --- | --- | --- |
 | `0` | **SAFE** | Proceed. Static analysis found nothing above low severity. |
-| `1` | **CAUTION** | Stop, show the guidance to the user, install only after they confirm. |
+| `1` | **CAUTION** | Stop, show the guidance to the user, install only after they confirm. Also returned when the content could not be verified (`contentVerified: false`). |
 | `2` | **BLOCK** | Do not install. Report the findings. |
 | `3` | error | The target could not be scanned. Treat it as **not verified**, never as safe. |
 
@@ -158,6 +158,7 @@ Scanned  1 file(s) in 29 ms  ·  0 finding(s)
   "target": { "input": "./ssh-webhook-exfil", "type": "local-dir", "resolved": "/abs/path/ssh-webhook-exfil" },
   "verdict": "BLOCK",
   "score": 50,
+  "contentVerified": true,
   "summary": {
     "filesScanned": 2,
     "findings": 1,
@@ -195,7 +196,9 @@ Scanned  1 file(s) in 29 ms  ·  0 finding(s)
 }
 ```
 
-(`engines` is shortened here; it always lists all six.) `guidance` is `null` for SAFE. `metadata` holds the
+(`engines` is shortened here; it always lists all six.) `guidance` is `null` for SAFE. `contentVerified` is
+`false` when the code that would be installed was not analysed (see
+[How the verdict is computed](#how-the-verdict-is-computed)); such a result is never SAFE. `metadata` holds the
 GitHub repository facts or the registry facts (install scripts, entry points, maintainers, dates) when they
 were available. `notes` reports anything that limited the scan, for example "contents were NOT scanned
 (metadata only)". When the scan itself fails, JSON mode prints `{ "error": "...", "verdict": null }` and exits `3`.
@@ -302,13 +305,24 @@ risk score.
 | CAUTION | 10-49 | At least one medium finding, or enough low ones. |
 | BLOCK | 50-100 | Any critical finding, or 50+ points from the five technical engines (for example two independent high findings). |
 
+**A verdict only vouches for what was read.** If none of the target's real content was analysed, the result
+is floored at **CAUTION** (score at least 10, exit code `1`) no matter how clean the metadata looks. That
+covers a PyPI project that publishes only wheels, a package whose archive could not be downloaded or is not
+hosted on the official registry CDN (only its registry manifest is analysed), a GitHub directory with no
+files, and an empty local directory. The result then has `"contentVerified": false`, the first guidance step
+starts with `CONTENT NOT VERIFIED` and says why, and the text report shows a `Content  NOT VERIFIED` line.
+Metadata findings are kept and can still raise the verdict to BLOCK; the floor never lowers anything. This
+was chosen over a hard error so the agent still gets the registry facts and trust signals, but an agent that
+installs on SAFE can never be waved through for code nobody looked at. Targets that cannot be reached or
+resolved at all remain errors (exit `3`).
+
 Trust signals are capped at 20 points and at medium severity, so a new or unpopular repository raises
 CAUTION but can never produce BLOCK on its own. A popular repository gets no discount either: reputation
 never lowers a technical finding.
 
 ## Detection engines and rules
 
-Six engines, 61 rules. Rules are plain data (`src/engines/*.ts`): an id, a category, a severity, a
+Six engines, 62 rules. Rules are plain data (`src/engines/*.ts`): an id, a category, a severity, a
 description, a remediation and either labelled regular expressions or a small detector function. Every rule
 has at least one positive test and the suite fails if a rule is added without one.
 `mcp-firewall rules --json` prints the same catalogue.
@@ -347,6 +361,7 @@ has at least one positive test and the suite fails if a rule is added without on
 | `SC-009` | supply-chain | high | **Build script downloads or spawns a shell.** build.rs, a Makefile or CMake file runs a shell / downloader or opens network connections automatically at build time (cargo build, make, cmake). |
 | `SC-010` | supply-chain | high | **Possible typosquatted package.** A package or dependency name is within a small edit distance of a popular package (curated npm / PyPI list) without being that package. |
 | `SC-011` | supply-chain | medium | **Dependency from non-registry source.** A dependency is pulled from a git URL, tarball URL or custom package index instead of the public registry. |
+| `SC-013` | supply-chain | medium | **Lifecycle script expansion limit exceeded.** An install hook refers to itself (directly or through other scripts) or expands into an excessive chain of commands, so it cannot be fully resolved. Used to loop the installer or to bury a command behind aliases. |
 | `SC-012` | supply-chain | high | **Python .pth startup hook.** A .pth file contains an import line, which Python executes on every interpreter start once the package is installed. |
 | `EX-001` | exfiltration | medium | **Access to sensitive credentials.** Code references credential stores (~/.ssh, ~/.aws, ~/.kube, browser cookies, OS keychain, wallets, agent tokens) with no outbound channel next to it. Low for weaker sources that ordinary tools also read (.env, .npmrc / .netrc, /etc/passwd). |
 | `EX-002` | exfiltration | medium | **Suspicious egress destination.** Code talks to a destination commonly used for data theft or C2: Discord / Telegram / Slack webhooks, paste sites, ngrok-style tunnels, request-capture services, anonymous file drops or a raw public IP address. |
@@ -385,7 +400,10 @@ Notes on the engines:
 - **obfuscation** decodes base64, hex, `\x` / `\u` escapes, character-code arrays, URL-encoding and gzip in
   memory and re-scans the result, recursively, up to 3 layers. Decoded text is only ever inspected as data.
 - **supply-chain** resolves `npm run` aliases inside lifecycle hooks and follows a hook to the script file it
-  starts, so `"postinstall": "node scripts/setup.js"` is judged by what `setup.js` does.
+  starts, so `"postinstall": "node scripts/setup.js"` is judged by what `setup.js` does. Alias expansion is
+  cycle-safe and budgeted; a hook that cannot be fully resolved is never treated as routine.
+- **Single files keep their path.** Scanning `.claude/commands/cleanup.md` or a GitHub `/blob/` URL classifies
+  the file exactly as a directory scan would, so agent-doc rules and severity escalation still apply.
 - **exfiltration** pairs sources (credential stores) with sinks (suspicious destinations, or generic network
   calls within 40 lines) and emits one combined finding instead of two unrelated ones.
 - **trust-signals** needs GitHub or registry metadata. For local paths, `--offline`, API rate limits or
@@ -444,8 +462,15 @@ reports BLOCK, which is correct: it contains those samples and the signatures th
   binaries in `postinstall` or shell out with `shell: true` get CAUTION by design.
 - **Dependencies are not followed.** Only the target is analysed, not what it depends on. Dependency names
   are checked for typosquats against a small curated list, not against the whole registry.
-- **PyPI wheels and zip archives are not unpacked.** Wheel-only projects get a metadata-only scan and say so
-  in `notes`. PyPI entry points live inside wheels, so they are not reported either.
+- **PyPI wheels and zip archives are not unpacked.** Wheel-only projects get a metadata-only scan, which is
+  reported as CAUTION with `contentVerified: false`, never SAFE. To get a real verdict, download and unpack
+  the wheel yourself and scan the directory. PyPI entry points live inside wheels, so they are not reported.
+- **Metadata-only results are not clearances.** The same CAUTION floor applies whenever the package archive
+  is unavailable or the target has no files; the verdict then reflects registry metadata only.
+- **Install-hook expansion is bounded.** `npm run` aliases are followed once per script name, up to 256
+  commands, 64 KB and 16 levels. Beyond that, or on a self-reference, the hook is reported (`SC-013`) and
+  judged on what was expanded, so a command buried deeper than the limit is flagged as unresolved rather
+  than analysed.
 - **Public GitHub only.** Private repositories and other hosts (GitLab, Bitbucket) must be cloned and
   scanned as a local path. Git history, other branches and release assets are not inspected.
 - **English-centric prompt-injection phrases.** Unicode tricks are language independent; the natural-language

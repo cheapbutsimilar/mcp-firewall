@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -54,6 +57,33 @@ describe('MCP server', () => {
     const res = await call({ target: fixture('malicious', 'typosquat-package'), format: 'text' });
     assert.match(res.content[0]!.text, /Verdict {2}▲ CAUTION/);
     assert.match(res.content[0]!.text, /Conditions for use/);
+  });
+
+  it('regression: a target with nothing to scan comes back as CAUTION with contentVerified false', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'mcpfw-mcp-empty-'));
+    try {
+      const res = await call({ target: dir });
+      const parsed = JSON.parse(res.content[0]!.text) as ScanResult;
+      assert.equal(parsed.verdict, 'CAUTION');
+      assert.equal(parsed.contentVerified, false);
+      assert.match(parsed.guidance!.steps[0]!, /CONTENT NOT VERIFIED/);
+      const text = await call({ target: dir, format: 'text' });
+      assert.match(text.content[0]!.text, /Content {2}NOT VERIFIED/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('regression: a recursive lifecycle hook is a finding, not a tool error', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'mcpfw-mcp-loop-'));
+    try {
+      await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'x-tool', scripts: { postinstall: Array(32).fill('npm run postinstall').join(';') } }));
+      const res = await call({ target: dir });
+      assert.notEqual(res.isError, true);
+      assert.ok((JSON.parse(res.content[0]!.text) as ScanResult).findings.some((f) => f.ruleId === 'SC-013'));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('fails closed: errors are flagged and never look like a verdict', async () => {

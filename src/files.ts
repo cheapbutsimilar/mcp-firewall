@@ -173,12 +173,29 @@ export async function loadDirectory(root: string): Promise<LoadResult> {
   return { files, notes };
 }
 
-export async function loadSingleFile(absPath: string): Promise<LoadResult> {
+/**
+ * Loads one file. `displayPath` is the path the file is known by (relative path, or the path
+ * inside a repository); it is kept so directory context such as `.claude/commands/` still
+ * drives classification exactly as it does in a directory scan.
+ */
+export async function loadSingleFile(absPath: string, displayPath?: string): Promise<LoadResult> {
   const st = await lstat(absPath);
   const buf = await readCapped(absPath, st.size);
-  const file = makeFile(path.basename(absPath), buf);
+  const file = makeFile(contextPath(displayPath ?? absPath), buf);
   file.size = st.size;
   return { files: [file], notes: [] };
+}
+
+/** Normalises a single-file path for classification and reporting, keeping its directories. */
+export function contextPath(p: string, cwd = process.cwd()): string {
+  let out = p;
+  if (path.isAbsolute(p)) {
+    const rel = path.relative(cwd, p);
+    // Inside the working directory: report it relative. Outside: keep the full path as context.
+    out = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : p;
+  }
+  const posix = out.split(path.sep).join('/').replace(/\\/g, '/').replace(/^[A-Za-z]:/, '').replace(/^(\.\/)+/, '').replace(/^\/+/, '');
+  return posix || path.basename(p);
 }
 
 // ---- predicates shared by rule definitions ----

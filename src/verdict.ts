@@ -59,6 +59,26 @@ export function assess(findings: Finding[]): Assessment {
   return { verdict: 'SAFE', score: Math.min(CAUTION_THRESHOLD - 1, raw) };
 }
 
+export const UNVERIFIED_LABEL = 'CONTENT NOT VERIFIED';
+
+/**
+ * A verdict can only vouch for what was read. When none of the target's content was
+ * analysed the result is floored at CAUTION, with the reason as the first guidance step.
+ */
+export function applyUnverifiedFloor(assessment: Assessment, guidance: Guidance | null, reason: string): { assessment: Assessment; guidance: Guidance } {
+  const step = `${UNVERIFIED_LABEL}: ${reason} mcp-firewall has not read the code that would be installed, so this is not a clearance. Obtain the source (clone the repository, download and unpack the archive) and scan that local path before installing.`;
+  if (assessment.verdict !== 'SAFE') {
+    return { assessment, guidance: { summary: guidance!.summary, steps: [step, ...guidance!.steps] } };
+  }
+  return {
+    assessment: { verdict: 'CAUTION', score: Math.max(CAUTION_THRESHOLD, assessment.score) },
+    guidance: {
+      summary: 'Content not verified. No finding does not mean safe here: nothing that would be installed was analysed. Do not install on the basis of this result; ask the user.',
+      steps: [step],
+    },
+  };
+}
+
 export function sortFindings(findings: Finding[]): Finding[] {
   return [...findings].sort((a, b) =>
     severityRank(b.severity) - severityRank(a.severity)

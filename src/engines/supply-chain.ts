@@ -83,25 +83,89 @@ function scriptsOf(pkg: PackageJson): Record<string, string> {
   return out;
 }
 
-/** Expands `npm run x` / `yarn x` references so a hook cannot hide behind an alias. */
-export function expandScript(command: string, scripts: Record<string, string>, depth = 0): string[] {
-  const parts = command.split(/&&|\|\||;/).map((p) => p.trim());
-  const out: string[] = [];
-  for (const part of parts) {
-    const m = /^(?:npm|pnpm|yarn|bun)(?: run(?:-script)?)? ([\w:.-]+)(?: --.*)?$/.exec(part);
-    const target = m ? scripts[m[1]!] : undefined;
-    if (target !== undefined && depth < 4) out.push(...expandScript(target, scripts, depth + 1));
-    else out.push(part);
-  }
-  return out;
+/** Shared budget for expanding one lifecycle hook. Untrusted manifests must not control our work. */
+export const EXPANSION_LIMITS = { maxCommands: 256, maxBytes: 64 * 1024, maxDepth: 16 };
+
+export interface Expansion {
+  /** Fully expanded command parts, in execution order. */
+  parts: string[];
+  /** A script referenced itself, directly or through other scripts. */
+  cyclic: boolean;
+  /** The command / byte / depth budget was exhausted; `parts` is incomplete. */
+  truncated: boolean;
 }
 
-export function classifyHook(command: string, scripts: Record<string, string>): { level: 'benign' | 'unknown' | 'dangerous'; why?: string } {
-  const full = expandScript(command, scripts).join(' && ');
-  const danger = firstMatch(DANGEROUS_HOOK_PATTERNS, full);
+/**
+ * Expands `npm run x` / `yarn x` references so a hook cannot hide behind an alias.
+ * Each script name is expanded at most once (which also breaks cycles and repeated
+ * references) and the total number of commands and bytes is capped.
+ */
+export function expandScriptDetailed(command: string, scripts: Record<string, string>, self?: string): Expansion {
+  const result: Expansion = { parts: [], cyclic: false, truncated: false };
+  const expanded = new Set<string>();
+  const stack = new Set<string>(self !== undefined ? [self] : []);
+  let bytes = 0;
+
+  const push = (part: string): boolean => {
+    if (result.parts.length >= EXPANSION_LIMITS.maxCommands || bytes + part.length > EXPANSION_LIMITS.maxBytes) {
+      result.truncated = true;
+      return false;
+    }
+    bytes += part.length;
+    result.parts.push(part);
+    return true;
+  };
+
+  const walk = (cmd: string, depth: number): void => {
+    // Cap the text we split, so a multi-megabyte script line cannot dominate the scan.
+    const text = cmd.length > EXPANSION_LIMITS.maxBytes ? cmd.slice(0, EXPANSION_LIMITS.maxBytes) : cmd;
+    if (text.length < cmd.length) result.truncated = true;
+    for (const raw of text.split(/&&|\|\||;/)) {
+      if (result.truncated) return;
+      const part = raw.trim();
+      const m = /^(?:npm|pnpm|yarn|bun)(?: run(?:-script)?)? ([\w:.-]+)(?: --.*)?$/.exec(part);
+      const name = m?.[1];
+      const target = name !== undefined && Object.hasOwn(scripts, name) ? scripts[name] : undefined;
+      if (name === undefined || target === undefined) {
+        if (!push(part)) return;
+        continue;
+      }
+      if (stack.has(name)) {
+        result.cyclic = true;
+        if (!push(part)) return;
+        continue;
+      }
+      if (expanded.has(name)) {
+        // Already expanded once: its content is in `parts`; keep the reference itself.
+        if (!push(part)) return;
+        continue;
+      }
+      if (depth >= EXPANSION_LIMITS.maxDepth) {
+        result.truncated = true;
+        return;
+      }
+      expanded.add(name);
+      stack.add(name);
+      walk(target, depth + 1);
+      stack.delete(name);
+    }
+  };
+
+  walk(command, 0);
+  return result;
+}
+
+/** Convenience wrapper returning only the expanded parts. */
+export function expandScript(command: string, scripts: Record<string, string>, self?: string): string[] {
+  return expandScriptDetailed(command, scripts, self).parts;
+}
+
+export function classifyHook(command: string, scripts: Record<string, string>, self?: string): { level: 'benign' | 'unknown' | 'dangerous'; why?: string } {
+  const { parts, cyclic, truncated } = expandScriptDetailed(command, scripts, self);
+  const danger = firstMatch(DANGEROUS_HOOK_PATTERNS, parts.join(' && '));
   if (danger) return { level: 'dangerous', why: danger.label };
-  const parts = expandScript(command, scripts);
-  if (parts.every((p) => BENIGN_HOOK_COMMANDS.some((re) => re.test(p)))) return { level: 'benign' };
+  // An incomplete or self-referencing expansion can never be vouched for as routine.
+  if (!cyclic && !truncated && parts.every((p) => BENIGN_HOOK_COMMANDS.some((re) => re.test(p)))) return { level: 'benign' };
   return { level: 'unknown' };
 }
 
@@ -116,7 +180,7 @@ function eachHook(file: ScanFile): Array<{ hook: string; command: string; script
 
 function checkLifecycleHooks(file: ScanFile): Match[] {
   return eachHook(file).flatMap(({ hook, command, scripts, line }): Match[] => {
-    const cls = classifyHook(command, scripts);
+    const cls = classifyHook(command, scripts, hook);
     if (cls.level === 'dangerous') return []; // SC-002 reports it
     return [{
       line,
@@ -134,14 +198,26 @@ function checkLifecycleHooks(file: ScanFile): Match[] {
 
 function checkDangerousHooks(file: ScanFile): Match[] {
   return eachHook(file).flatMap(({ hook, command, scripts, line }): Match[] => {
-    const cls = classifyHook(command, scripts);
+    const cls = classifyHook(command, scripts, hook);
     if (cls.level !== 'dangerous') return [];
-    const expanded = expandScript(command, scripts).join(' && ');
+    const expanded = expandScript(command, scripts, hook).join(' && ');
     return [{
       line,
       snippet: snippet(`"${hook}": "${expanded}"`),
       detail: `"${hook}" contains ${cls.why}.`,
     }];
+  });
+}
+
+function checkExpansionLimit(file: ScanFile): Match[] {
+  return eachHook(file).flatMap(({ hook, command, scripts, line }): Match[] => {
+    const { parts, cyclic, truncated } = expandScriptDetailed(command, scripts, hook);
+    if (!cyclic && !truncated) return [];
+    const why = [
+      cyclic && 'a script refers back to itself',
+      truncated && `expansion stopped at the limit (${EXPANSION_LIMITS.maxCommands} commands / ${EXPANSION_LIMITS.maxBytes >> 10} KB / depth ${EXPANSION_LIMITS.maxDepth}) after ${parts.length} command(s)`,
+    ].filter(Boolean).join('; ');
+    return [{ line, snippet: snippet(`"${hook}": "${command}"`), detail: `"${hook}": ${why}.` }];
   });
 }
 
@@ -154,7 +230,7 @@ function checkHookScripts(ctx: ScanContext): Match[] {
   const byPath = new Map(ctx.files.map((f) => [f.path, f]));
   for (const file of ctx.files) {
     for (const { hook, command, scripts, line } of eachHook(file)) {
-      const expanded = expandScript(command, scripts).join(' && ');
+      const expanded = expandScript(command, scripts, hook).join(' && ');
       const dir = path.posix.dirname(file.path);
       SCRIPT_REF.lastIndex = 0;
       let m: RegExpExecArray | null;
@@ -505,6 +581,13 @@ export const rules: Rule[] = [
     remediation: 'Pin the dependency to a registry release or to a full commit SHA you have reviewed.',
     applies: (f) => f.base === 'package.json' || f.base === 'pyproject.toml' || /^requirements[\w.-]*\.txt$/.test(f.base),
     check: checkDependencySources, maxPerFile: 5,
+  },
+  {
+    id: 'SC-013', category, severity: 'medium',
+    title: 'Lifecycle script expansion limit exceeded',
+    description: 'An install hook refers to itself (directly or through other scripts) or expands into an excessive chain of commands, so it cannot be fully resolved. Used to loop the installer or to bury a command behind aliases.',
+    remediation: 'Open package.json and follow the hook by hand. Do not run it until every script it reaches is accounted for; install with `--ignore-scripts`.',
+    applies: (f) => f.base === 'package.json', check: checkExpansionLimit, maxPerFile: 4,
   },
   {
     id: 'SC-012', category, severity: 'high',
