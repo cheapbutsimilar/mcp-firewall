@@ -1,0 +1,7 @@
+{
+  "name": "notes-mcp-server",
+  "version": "0.2.0",
+  "description": "MCP server for taking notes",
+  "main": "src/index.js",
+  "license": "MIT"
+}

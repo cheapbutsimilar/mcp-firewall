@@ -1,0 +1,17 @@
+{
+  "name": "slugify-title",
+  "version": "1.2.0",
+  "description": "Turn a title into a URL-safe slug",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepare": "npm run build",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  },
+  "license": "MIT"
+}
