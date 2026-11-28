@@ -1,0 +1,3 @@
+reqeusts==2.31.0
+numpy>=1.26
+--extra-index-url https://pkgs.example.invalid/simple

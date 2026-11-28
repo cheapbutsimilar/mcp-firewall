@@ -1,0 +1,60 @@
+{
+  "name": "mcp-firewall",
+  "version": "0.1.0",
+  "description": "Pre-install security gatekeeper and deep static analyzer for AI agent skills, MCP servers and GitHub repos. Returns SAFE / CAUTION / BLOCK without executing the target.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "mcp-firewall": "dist/bin.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepare": "npm run build",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "lint": "npm run typecheck",
+    "pretest": "tsc -p tsconfig.test.json",
+    "test": "node --test \".test-dist/test/*.test.js\"",
+    "clean": "node -e \"for (const d of ['dist','.test-dist']) require('node:fs').rmSync(d,{recursive:true,force:true})\"",
+    "rules": "node dist/bin.js rules --markdown",
+    "prepublishOnly": "npm run clean && npm run build && npm test"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "security",
+    "static-analysis",
+    "prompt-injection",
+    "supply-chain",
+    "ai-agents",
+    "claude",
+    "skills"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cheapbutsimilar/mcp-firewall.git"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "tar": "^7.5.24"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "typescript": "^5.9.3"
+  }
+}
