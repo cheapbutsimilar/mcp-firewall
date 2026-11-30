@@ -335,7 +335,10 @@ Each MCP server's launch command is mapped to code that can be scanned: `npx pkg
   everything is SAFE the hook prints nothing.
 - **Cache.** Local items are fingerprinted by path, size and mtime and re-scanned only when they change;
   registry and GitHub targets are re-checked after 24 hours, so an unpinned `npx -y pkg` that picks up a
-  new release is caught within a day. The cache lives in the plugin data directory, or
+  new release is caught within a day. Every cached verdict also records the scanner version and a hash of
+  the rule set; when mcp-firewall is updated, everything is re-scanned once with the new rules, so an item
+  that passed under older rules does not keep a stale SAFE. BLOCK and CAUTION items are reported again at
+  every session start until they are removed. The cache lives in the plugin data directory, or
   `~/.cache/mcp-firewall` (`MCP_FIREWALL_CACHE_DIR` overrides). New items are scanned for up to 45 seconds
   per session start; the rest are reported as not checked and picked up next time.
 - **Not verifiable.** Remote (HTTP / SSE) MCP servers, container images, `python -m` modules and bare global

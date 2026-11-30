@@ -6,7 +6,9 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { ALL_RULES } from '../engines/index.js';
 import { scan } from '../scan.js';
+import { VERSION } from '../version.js';
 import type { ScanOptions, Severity, Verdict } from '../types.js';
 import { severityRank } from '../verdict.js';
 import { visualize } from '../util/text.js';
@@ -44,6 +46,8 @@ export interface AuditResult {
 
 interface CacheEntry {
   fingerprint: string;
+  /** Scanner version and rule set the verdict was produced with. */
+  ruleset: string;
   scannedAt: number;
   verdict: Verdict;
   score: number;
@@ -95,6 +99,23 @@ function saveCache(dir: string, cache: CacheFile): void {
   } catch {
     // A read-only cache directory only costs speed.
   }
+}
+
+let rulesetCache: string | undefined;
+
+/**
+ * Identifies the detection logic: scanner version plus every rule's id, severities, patterns
+ * and detector source. A cached verdict from different logic is stale, even if the scanned
+ * files did not change.
+ */
+export function rulesetId(): string {
+  if (rulesetCache) return rulesetCache;
+  const hash = createHash('sha256').update(VERSION);
+  for (const r of ALL_RULES) {
+    hash.update(`\0${r.id}\0${r.severity}\0${r.agentDocSeverity ?? ''}\0${(r.patterns ?? []).map((p) => `${p.re.source}/${p.re.flags}/${p.severity ?? ''}`).join('|')}\0${r.check?.toString() ?? ''}\0${r.checkProject?.toString() ?? ''}`);
+  }
+  rulesetCache = `${VERSION}+${hash.digest('hex').slice(0, 16)}`;
+  return rulesetCache;
 }
 
 const SKIP = new Set(['node_modules', '.git', '__pycache__', '.venv']);
@@ -168,7 +189,7 @@ export async function audit(opts: AuditOptions = {}): Promise<AuditResult> {
   for (const target of byTarget.keys()) {
     const fp = fingerprint(target);
     const hit = cache.entries[target];
-    const fresh = hit && !opts.refresh && (fp ? hit.fingerprint === fp : now.getTime() - hit.scannedAt < REMOTE_TTL_MS);
+    const fresh = hit && !opts.refresh && hit.ruleset === rulesetId() && (fp ? hit.fingerprint === fp : now.getTime() - hit.scannedAt < REMOTE_TTL_MS);
     if (fresh) apply(target, hit, 'cached');
     else queue.push(target);
   }
@@ -182,6 +203,7 @@ export async function audit(opts: AuditOptions = {}): Promise<AuditResult> {
         const res = await scan(target, opts);
         const entry: CacheEntry = {
           fingerprint: fingerprint(target) ?? '',
+          ruleset: rulesetId(),
           scannedAt: now.getTime(),
           verdict: res.verdict,
           score: res.score,

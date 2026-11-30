@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { deflateRawSync } from 'node:zlib';
-import { audit } from '../src/agent/audit.js';
+import { audit, rulesetId } from '../src/agent/audit.js';
 import { installIntents } from '../src/agent/commands.js';
 import { codexServers, discoverInstalled } from '../src/agent/discover.js';
 import { handlePreToolUse, handleSessionStart, isGuardedPath, sessionStartMessage } from '../src/agent/hooks.js';
@@ -286,6 +286,32 @@ describe('discovery of installed items', () => {
     const third = await run();
     assert.equal(byName(third, 'good').status, 'scanned');
     assert.equal(byName(third, 'good').verdict, 'BLOCK');
+  });
+
+  it('audit: a verdict cached under different detection rules is rescanned', async () => {
+    const cacheDir = path.join(home, 'cache-rules');
+    const run = () => audit({ home, projectDir: project, platform: 'linux', env: {}, offline: true, cacheDir });
+    await run();
+    const file = path.join(cacheDir, 'audit-cache.json');
+    const cache = JSON.parse(await readFile(file, 'utf8')) as { entries: Record<string, { ruleset: string; verdict: string }> };
+    const evilKey = Object.keys(cache.entries).find((k) => k.endsWith(path.join('skills', 'evil')))!;
+    assert.equal(cache.entries[evilKey]!.ruleset, rulesetId());
+    // Simulate a verdict recorded by an older scanner that missed the attack.
+    for (const e of Object.values(cache.entries)) e.ruleset = '0.0.9+oldrules';
+    cache.entries[evilKey]!.verdict = 'SAFE';
+    await writeFile(file, JSON.stringify(cache));
+    const after = await run();
+    const evil = after.items.find((i) => i.name === 'evil')!;
+    assert.equal(evil.status, 'scanned', 'stale rules force a rescan even though the files are unchanged');
+    assert.equal(evil.verdict, 'BLOCK');
+    assert.ok(after.items.filter((i) => i.target && !i.target.includes(':')).every((i) => i.status === 'scanned'));
+    const again = await run();
+    assert.equal(again.items.find((i) => i.name === 'evil')!.status, 'cached');
+  });
+
+  it('rulesetId is stable within a version and covers every rule', () => {
+    assert.equal(rulesetId(), rulesetId());
+    assert.match(rulesetId(), /^\d+\.\d+\.\d+\+[0-9a-f]{16}$/);
   });
 
   it('session-start: reports BLOCK items to Claude and the user, and stays silent when all is well', async () => {
