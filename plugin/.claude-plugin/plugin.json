@@ -1,0 +1,10 @@
+{
+  "name": "mcp-firewall",
+  "version": "0.1.0",
+  "description": "Pre-install gate for skills, MCP servers, plugins and packages: scans before the agent installs, and audits what is already installed at every session start. Static analysis only; scanned code is never executed.",
+  "author": { "name": "cheapbutsimilar" },
+  "homepage": "https://github.com/cheapbutsimilar/mcp-firewall",
+  "repository": "https://github.com/cheapbutsimilar/mcp-firewall",
+  "license": "MIT",
+  "keywords": ["security", "mcp", "skills", "supply-chain", "prompt-injection"]
+}

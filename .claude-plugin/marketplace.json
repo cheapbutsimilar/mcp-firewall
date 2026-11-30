@@ -1,0 +1,13 @@
+{
+  "name": "mcp-firewall",
+  "owner": { "name": "cheapbutsimilar" },
+  "description": "Pre-install security gate for AI agent skills, MCP servers and packages.",
+  "plugins": [
+    {
+      "name": "mcp-firewall",
+      "source": "./plugin",
+      "description": "Scans skills, MCP servers, plugins and packages before the agent installs them, and audits installed extensions at every session start.",
+      "category": "security"
+    }
+  ]
+}

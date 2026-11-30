@@ -213,6 +213,22 @@ describe('CLI', () => {
     }
   });
 
+  it('hook and audit commands', async () => {
+    const { runHook } = await import('../src/cli.js');
+    const out: string[] = [];
+    const real = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((c: string | Uint8Array) => (out.push(String(c)), true)) as typeof process.stdout.write;
+    try {
+      const code = await runHook('pre-tool-use', true, async () => JSON.stringify({ tool_name: 'Bash', tool_input: { command: `npm i ${fixture('malicious', 'postinstall-backdoor')}` }, cwd: '/tmp' }));
+      assert.equal(code, 0);
+      assert.match(out.join(''), /"permissionDecision":"deny"/);
+      assert.equal(await runHook('pre-tool-use', true, async () => '{not json'), 1, 'internal errors are non-blocking (exit 1, not 2)');
+    } finally {
+      process.stdout.write = real;
+    }
+    assert.equal((await runCli(['hook', 'bogus'])).code, 3);
+  });
+
   it('--help, --version and rules', async () => {
     assert.equal((await runCli(['--help'])).code, 0);
     assert.match((await runCli(['--version'])).stdout, /^\d+\.\d+\.\d+\n$/);

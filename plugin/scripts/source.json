@@ -1,0 +1,4 @@
+{
+  "comment": "Where the plugin installs the scanner from on first use. Pin a tag or commit for reproducible installs.",
+  "source": "github:cheapbutsimilar/mcp-firewall#main"
+}
