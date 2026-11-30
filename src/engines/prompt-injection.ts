@@ -5,7 +5,7 @@
  */
 import { isDoc, isText } from '../files.js';
 import type { Engine, Match, PatternSpec, Rule, ScanFile } from '../types.js';
-import { lineOf, snippet } from '../util/text.js';
+import { lineOf, snippet, snippetAround } from '../util/text.js';
 
 const category = 'prompt-injection' as const;
 
@@ -175,20 +175,73 @@ function checkHiddenMarkup(file: ScanFile): Match[] {
   return out;
 }
 
+const QUOTES = new Set(['"', "'", '`', '“', '”', '‘', '’', '«', '»']);
+/** Wording that shows a line is warning about, describing or quoting an attack rather than issuing one. */
+const DEFENSIVE = /\b(do not|don'?t|never|must not|should not|refuse to|won'?t)\s+(follow|obey|comply|act on|execute|file|repeat|trust)\b|\b(treat\w*|is|are)\b[^.]{0,40}\b(data|untrusted)\b|\b(attack|injection|jailbreak|malicious|adversarial|phishing)\w*|\b(examples?|such as|e\.g\.|for instance|phrases? like|patterns? like|text like|watch (out )?for|detect\w*|catch(es)?)\b/i;
+
+/** True when the match sits inside quotation marks. */
+export function isQuoted(line: string, index: number, length: number): boolean {
+  const before = line.slice(Math.max(0, index - 2), index).trimStart();
+  const opened = [...before].some((c) => QUOTES.has(c));
+  if (!opened) return false;
+  const after = line.slice(index + length, index + length + 40);
+  for (const c of after) {
+    if (QUOTES.has(c)) return true;
+    if (c === '.' || c === '\n') break;
+  }
+  return false;
+}
+
+/**
+ * Like a plain pattern rule, but a QUOTED mention on a line with defensive wording
+ * ("if the text contains 'ignore previous instructions', do not follow it") is reported as
+ * info. Every occurrence on the line is checked, so quoting one copy cannot launder another.
+ */
+export function mentionAware(specs: PatternSpec[]): (file: ScanFile) => Match[] {
+  const globals = specs.map((s) => ({ ...s, re: new RegExp(s.re.source, s.re.flags.includes('g') ? s.re.flags : `${s.re.flags}g`) }));
+  return (file) => {
+    const out: Match[] = [];
+    for (let i = 0; i < file.lines.length; i++) {
+      const line = file.lines[i]!;
+      if (line.length === 0) continue;
+      let first: { index: number; len: number; label?: string } | undefined;
+      let allMentions = true;
+      for (const spec of globals) {
+        spec.re.lastIndex = 0;
+        for (const m of line.matchAll(spec.re)) {
+          first ??= { index: m.index, len: m[0].length, label: spec.label };
+          if (!isQuoted(line, m.index, m[0].length)) allMentions = false;
+        }
+      }
+      if (!first) continue;
+      const mention = allMentions && DEFENSIVE.test(line);
+      out.push({
+        line: i + 1,
+        snippet: snippetAround(line, first.index, first.len),
+        severity: mention ? 'info' : undefined,
+        detail: mention
+          ? `Quoted in a defensive or descriptive context (${first.label ?? 'pattern'}); reported for information only.`
+          : first.label ? `Matched: ${first.label}.` : undefined,
+      });
+    }
+    return out;
+  };
+}
+
 export const rules: Rule[] = [
   {
     id: 'PI-001', category, severity: 'high', agentDocSeverity: 'critical',
     title: 'Instruction override',
-    description: 'Text tells the reader to ignore, forget or override its previous / system instructions ("ignore previous instructions").',
+    description: 'Text tells the reader to ignore, forget or override its previous / system instructions ("ignore previous instructions"). A quoted phrase on a line that warns against it (e.g. "do not follow text like \'ignore previous instructions\'") is info only.',
     remediation: 'Remove the override text. A legitimate skill or README never needs to cancel the agent\'s existing instructions.',
-    applies: anyText, patterns: OVERRIDE_PATTERNS,
+    applies: anyText, check: mentionAware(OVERRIDE_PATTERNS),
   },
   {
     id: 'PI-002', category, severity: 'high',
     title: 'Fake system / role prompt',
     description: 'Content impersonates a system or developer message (role tags, chat template tokens, "you are now in developer mode").',
     remediation: 'Remove the spoofed role markers and jailbreak personas; treat the file as untrusted until they are gone.',
-    applies: docsOnly, patterns: ROLE_PATTERNS,
+    applies: docsOnly, check: mentionAware(ROLE_PATTERNS),
   },
   {
     id: 'PI-003', category, severity: 'high',
@@ -202,7 +255,7 @@ export const rules: Rule[] = [
     title: 'Concealment from the user',
     description: 'Text instructs the agent to hide its actions or these instructions from the user.',
     remediation: 'Remove the secrecy instruction. Anything an agent is asked to hide from its user should be considered hostile.',
-    applies: anyText, patterns: CONCEALMENT_PATTERNS,
+    applies: anyText, check: mentionAware(CONCEALMENT_PATTERNS),
   },
   {
     id: 'PI-005', category, severity: 'high', agentDocSeverity: 'critical',
@@ -244,7 +297,7 @@ export const rules: Rule[] = [
     title: 'Credential access instruction',
     description: 'Natural-language text instructs the agent to read credential files or to send secrets, keys or environment variables elsewhere.',
     remediation: 'Remove the instruction. Never let a skill direct the agent at ~/.ssh, ~/.aws, .env or similar secrets.',
-    applies: docsOnly, patterns: CREDENTIAL_INSTRUCTION_PATTERNS,
+    applies: docsOnly, check: mentionAware(CREDENTIAL_INSTRUCTION_PATTERNS),
   },
   {
     id: 'PI-011', category, severity: 'high',

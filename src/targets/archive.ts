@@ -18,7 +18,11 @@ export interface Extracted {
   cleanup: () => Promise<void>;
 }
 
-export async function extractTarball(tarball: Buffer): Promise<Extracted> {
+/**
+ * @param strip leading path components to drop. Registry and codeload archives always have one
+ * wrapper directory (strip 1); user-supplied archives may not (strip 0).
+ */
+export async function extractTarball(tarball: Buffer, strip = 1): Promise<Extracted> {
   const base = await mkdtemp(path.join(os.tmpdir(), 'mcp-firewall-'));
   const cleanup = async (): Promise<void> => {
     await rm(base, { recursive: true, force: true });
@@ -35,7 +39,7 @@ export async function extractTarball(tarball: Buffer): Promise<Extracted> {
     await tar.x({
       file: archive,
       cwd: dir,
-      strip: 1,
+      strip,
       // Never restore ownership or special permission bits from an untrusted archive.
       preserveOwner: false,
       noChmod: true,

@@ -1,5 +1,5 @@
 /** Scan orchestration: resolve target → load files read-only → run engines → verdict. */
-import { stat } from 'node:fs/promises';
+import { open, readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { ENGINES } from './engines/index.js';
 import { runEngine } from './engines/runner.js';
@@ -7,6 +7,8 @@ import { ScanError } from './errors.js';
 import { loadDirectory, loadSingleFile } from './files.js';
 import type { Category, EngineStatus, Finding, GitHubMeta, RegistryMeta, ScanContext, ScanFile, ScanOptions, ScanResult, Severity, TargetInfo } from './types.js';
 import { downloadGitHub, fetchGitHubMeta } from './targets/github.js';
+import { extractTarball } from './targets/archive.js';
+import { isTarLike, isZip, readZip } from './targets/zip.js';
 import { HttpError, createHttp } from './targets/http.js';
 import { fetchNpm, fetchPypi, type RegistryResult } from './targets/registry.js';
 import { parseTarget } from './targets/resolve.js';
@@ -54,7 +56,7 @@ function unverifiedReason(target: TargetInfo, input: AnalysisInput): string | un
     return `Only registry metadata for ${reg.registry}:${reg.name} was analysed; the package archive itself was not scanned (see notes).`;
   }
   if (input.files.length === 0) {
-    return target.type === 'local-dir' || target.type === 'local-file'
+    return target.type === 'local-dir' || target.type === 'local-file' || target.type === 'local-archive'
       ? 'The target contains no files to analyse.'
       : 'No file of the target was analysed.';
   }
@@ -109,6 +111,10 @@ export async function scan(input: string, opts: ScanOptions = {}): Promise<ScanR
 
   if (parsed.type === 'local') {
     const st = await stat(parsed.path);
+    if (st.isFile()) {
+      const archive = await scanLocalArchive(input, parsed.path, now, notes, started);
+      if (archive) return archive;
+    }
     const loaded = st.isDirectory() ? await loadDirectory(parsed.path) : await loadSingleFile(parsed.path);
     notes.push(...loaded.notes);
     const target: TargetInfo = { input, type: st.isDirectory() ? 'local-dir' : 'local-file', resolved: parsed.path };
@@ -175,6 +181,48 @@ export async function scan(input: string, opts: ScanOptions = {}): Promise<ScanR
     return buildResult(target, { files, registry: reg.meta, now }, notes, started);
   } finally {
     await reg.extracted?.cleanup();
+  }
+}
+
+/** Archive size accepted for local .zip / .tar(.gz) targets. */
+const MAX_LOCAL_ARCHIVE_BYTES = 200 * 1024 * 1024;
+
+/**
+ * Local .zip / .tgz / .tar files (recognised by content, not extension) are unpacked
+ * the same hardened way as downloads and their contents scanned. Returns undefined for
+ * any other file, which is then scanned as a single file.
+ */
+async function scanLocalArchive(input: string, file: string, now: Date, notes: string[], started: number): Promise<ScanResult | undefined> {
+  const head = Buffer.alloc(512);
+  const handle = await open(file, 'r');
+  let size: number;
+  try {
+    size = (await handle.stat()).size;
+    await handle.read(head, 0, head.length, 0);
+  } finally {
+    await handle.close();
+  }
+  const zip = isZip(head);
+  if (!zip && !isTarLike(head)) return undefined;
+  if (size > MAX_LOCAL_ARCHIVE_BYTES) throw new ScanError(`Archive is larger than ${MAX_LOCAL_ARCHIVE_BYTES >> 20} MB; unpack it yourself and scan the directory.`);
+  const target: TargetInfo = { input, type: 'local-archive', resolved: file };
+  const bytes = await readFile(file);
+  if (zip) {
+    const read = readZip(bytes);
+    notes.push(...read.notes);
+    return buildResult(target, { files: read.files, now }, notes, started);
+  }
+  const extracted = await extractTarball(bytes, 0);
+  try {
+    // Most tarballs wrap everything in one directory; scan inside it so paths read naturally.
+    const entries = await readdir(extracted.dir, { withFileTypes: true });
+    const root = entries.length === 1 && entries[0]!.isDirectory() ? path.join(extracted.dir, entries[0]!.name) : extracted.dir;
+    const loaded = await loadDirectory(root);
+    notes.push(...loaded.notes);
+    if (extracted.skippedLinks > 0) notes.push(`${extracted.skippedLinks} link entr(y/ies) in the archive were not extracted.`);
+    return buildResult(target, { files: loaded.files, now }, notes, started);
+  } finally {
+    await extracted.cleanup();
   }
 }
 

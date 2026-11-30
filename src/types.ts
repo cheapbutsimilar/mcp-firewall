@@ -43,7 +43,7 @@ export interface ScanFile {
   truncated: boolean;
 }
 
-export type TargetType = 'github' | 'local-dir' | 'local-file' | 'npm' | 'pypi';
+export type TargetType = 'github' | 'local-dir' | 'local-file' | 'local-archive' | 'npm' | 'pypi';
 
 export interface TargetInfo {
   input: string;
