@@ -29,7 +29,7 @@
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
     "lint": "npm run typecheck",
     "pretest": "tsc -p tsconfig.test.json",
-    "test": "node --test \".test-dist/test/*.test.js\"",
+    "test": "node --test .test-dist/test/*.test.js",
     "clean": "node -e \"for (const d of ['dist','.test-dist']) require('node:fs').rmSync(d,{recursive:true,force:true})\"",
     "rules": "node dist/bin.js rules --markdown",
     "prepublishOnly": "npm run clean && npm run build && npm test"
