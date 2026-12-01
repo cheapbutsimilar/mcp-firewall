@@ -14,17 +14,10 @@ const offline = { offline: true };
 async function runCli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   const out: string[] = [];
   const err: string[] = [];
-  const realOut = process.stdout.write.bind(process.stdout);
-  const realErr = process.stderr.write.bind(process.stderr);
-  process.stdout.write = ((chunk: string | Uint8Array) => (out.push(String(chunk)), true)) as typeof process.stdout.write;
-  process.stderr.write = ((chunk: string | Uint8Array) => (err.push(String(chunk)), true)) as typeof process.stderr.write;
-  try {
-    const code = await main(args);
-    return { code, stdout: out.join(''), stderr: err.join('') };
-  } finally {
-    process.stdout.write = realOut;
-    process.stderr.write = realErr;
-  }
+  // Output goes through an injected sink. Patching process.stdout here would also
+  // capture the test runner's own result stream, which silently drops subtests in CI.
+  const code = await main(args, { out: (text) => out.push(text), err: (text) => err.push(text), isTty: false });
+  return { code, stdout: out.join(''), stderr: err.join('') };
 }
 
 const malicious: Array<{ dir: string; verdict: Verdict; rules: string[] }> = [
