@@ -56,4 +56,3 @@ jobs:
         run: |
           echo "test matrix: ${{ needs.test.result }}"
           test "${{ needs.test.result }}" = "success"
-"
