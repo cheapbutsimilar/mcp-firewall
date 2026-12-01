@@ -207,6 +207,9 @@ were available. `notes` reports anything that limited the scan, for example "con
 
 `mcp-firewall serve` is a stdio MCP server with one tool.
 
+> Until the package is published to npm, use `github:cheapbutsimilar/mcp-firewall` in place of `mcp-firewall`
+as a package name in the commands and configs below.
+
 | Tool | Input | Output |
 | --- | --- | --- |
 | `scan_target` | `target` (string, required): any target from the table above. `format` (optional): `"json"` (default) or `"text"`. | The JSON verdict shown above (also as `structuredContent`), or the text report. Failures come back with `isError: true` and say the target is *not verified*. |
