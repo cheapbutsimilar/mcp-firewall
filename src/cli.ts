@@ -10,6 +10,24 @@ import { VERSION } from './version.js';
 export const EXIT_CODES: Record<Verdict, number> = { SAFE: 0, CAUTION: 1, BLOCK: 2 };
 export const EXIT_ERROR = 3;
 
+/**
+ * Where the CLI writes. Injected so a test can capture output without
+ * replacing process.stdout, which would also swallow the test runner's own
+ * result stream.
+ */
+export interface CliIo {
+  out: (text: string) => void;
+  err: (text: string) => void;
+  /** Whether stdout is a terminal, which decides the default for colour. */
+  isTty: boolean;
+}
+
+const processIo: CliIo = {
+  out: (text) => void process.stdout.write(text),
+  err: (text) => void process.stderr.write(text),
+  isTty: Boolean(process.stdout.isTTY),
+};
+
 const HELP = `mcp-firewall v${VERSION}
 Pre-install security gatekeeper for AI agent skills, MCP servers and repos.
 The target is only downloaded and read. It is never executed or installed.
@@ -78,20 +96,20 @@ export function parseArgs(argv: string[]): Args {
   return args;
 }
 
-export async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[], io: CliIo = processIo): Promise<number> {
   let args: Args;
   try {
     args = parseArgs(argv);
   } catch (err) {
-    process.stderr.write(`error: ${(err as Error).message}\n\n${HELP}`);
+    io.err(`error: ${(err as Error).message}\n\n${HELP}`);
     return EXIT_ERROR;
   }
   if (args.version) {
-    process.stdout.write(`${VERSION}\n`);
+    io.out(`${VERSION}\n`);
     return 0;
   }
   if (args.help || !args.command) {
-    process.stdout.write(HELP);
+    io.out(HELP);
     return args.help ? 0 : EXIT_ERROR;
   }
 
@@ -103,41 +121,41 @@ export async function main(argv: string[]): Promise<number> {
   if (args.command === 'rules') {
     if (args.format === 'json') {
       const rules = ALL_RULES.map(({ id, category, severity, agentDocSeverity, title, description, remediation }) => ({ id, category, severity, ...(agentDocSeverity ? { agentDocSeverity } : {}), title, description, remediation }));
-      process.stdout.write(`${JSON.stringify({ count: rules.length, rules }, null, 2)}\n`);
+      io.out(`${JSON.stringify({ count: rules.length, rules }, null, 2)}\n`);
     } else if (args.format === 'markdown') {
-      process.stdout.write(`${rulesMarkdown()}\n`);
+      io.out(`${rulesMarkdown()}\n`);
     } else {
-      process.stdout.write(`${rulesText()}\n\n${ALL_RULES.length} rules\n`);
+      io.out(`${rulesText()}\n\n${ALL_RULES.length} rules\n`);
     }
     return 0;
   }
 
   if (args.command !== 'scan') {
-    process.stderr.write(`error: unknown command "${args.command}"\n\n${HELP}`);
+    io.err(`error: unknown command "${args.command}"\n\n${HELP}`);
     return EXIT_ERROR;
   }
   const target = args.positionals[0];
   if (!target || args.positionals.length > 1) {
-    process.stderr.write('error: scan expects exactly one <target>\n');
+    io.err('error: scan expects exactly one <target>\n');
     return EXIT_ERROR;
   }
 
   try {
     const result = await scan(target, { offline: args.offline, githubToken: process.env.GITHUB_TOKEN || process.env.GH_TOKEN });
     if (args.format === 'json') {
-      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      io.out(`${JSON.stringify(result, null, 2)}\n`);
     } else {
-      const color = args.color ?? (Boolean(process.stdout.isTTY) && !process.env.NO_COLOR);
-      process.stdout.write(formatText(result, { verbose: args.verbose, color }));
+      const color = args.color ?? (io.isTty && !process.env.NO_COLOR);
+      io.out(formatText(result, { verbose: args.verbose, color }));
     }
     return EXIT_CODES[result.verdict];
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (args.format === 'json') {
-      process.stdout.write(`${JSON.stringify({ tool: 'mcp-firewall', version: VERSION, error: message, verdict: null }, null, 2)}\n`);
+      io.out(`${JSON.stringify({ tool: 'mcp-firewall', version: VERSION, error: message, verdict: null }, null, 2)}\n`);
     }
-    process.stderr.write(`error: ${message}\n`);
-    if (!(err instanceof ScanError) && args.verbose && err instanceof Error && err.stack) process.stderr.write(`${err.stack}\n`);
+    io.err(`error: ${message}\n`);
+    if (!(err instanceof ScanError) && args.verbose && err instanceof Error && err.stack) io.err(`${err.stack}\n`);
     return EXIT_ERROR;
   }
 }
